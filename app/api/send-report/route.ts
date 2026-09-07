@@ -90,6 +90,9 @@ function generateEmailHTML(clientName: string, report: Report): string {
         <div style="margin-top: 60px; padding-top: 30px; border-top: 1px solid #e8dcc8; text-align: center;">
           <p style="font-size: 14px; color: #655d52; margin-bottom: 16px;">If you'd like to discuss your results or explore working together, simply reply to this email.</p>
           <p style="font-size: 13px; color: #999;">— Mike Brown<br/>Unbreakable Wealth</p>
+          <p style="font-size: 13px; color: #999; margin-top: 32px; line-height: 1.5;">
+            It's not you, it's me? No worries - you can <a href="https://8c46a433.unsubscribe.kit-mail3.com/o8ux834vnqaqh60moomhvhqpmwzlpboh97429" style="color: #B87333; text-decoration: underline;">unsubscribe</a>
+          </p>
         </div>
         
       </div>
