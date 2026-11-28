@@ -5,32 +5,29 @@ Future-proof model selection system for the Freedom Audit report generation.
 ## Overview
 
 The model selector automatically picks the best available Anthropic model based on:
-- **Preference order** - newest Sonnet models first, then fallbacks
-- **Availability** - validates models are actually available
+- **Preference order** - Claude Sonnet 5.5 first, then earlier Active Sonnet models, then Opus 5.5
+- **Live catalog** - `GET /v1/models` must report the model as `active`
+- **Validation** - a minimal Messages call must accept the model before report generation uses it
 - **Caching** - avoids repeated lookups (1 hour TTL)
+
+Retired and deprecated IDs, including `claude-sonnet-4-5-20250929` and `claude-sonnet-4-5`, are not candidates. The selector does not treat the preference list as available when the live check fails.
 
 ## How It Works
 
 When a user completes the assessment:
 
-1. The generate API calls `selectBestModel(apiKey)`
+1. The generate API calls `selectAndValidateModel(apiKey)`
 2. The selector checks its cache (valid for 1 hour)
-3. If cache is stale, it fetches available models
-4. It picks the first model from the preference list that's available
-5. The report is generated using that model
+3. If cache is stale, it lists models from the Claude Models API and keeps preferred IDs whose `lifecycle` is `active`
+4. If that list cannot be read, it probes preferred models with a minimal Messages call and keeps only a model that succeeds
+5. It validates the first remaining candidate, then generates the report with that model
 
 ## Model Preference Order
 
-1. **claude-sonnet-4-5-20250929** (current latest)
-2. claude-sonnet-4-5-20250514
-3. claude-sonnet-4-5
-4. claude-sonnet-4-20250514
-5. claude-sonnet-4
-6. claude-3-7-sonnet-20250219
-7. claude-3-5-sonnet-20241022
-8. claude-3-5-sonnet-20240620
-9. claude-opus-4-20250514 (fallback)
-10. claude-3-opus-20240229 (final fallback)
+1. **claude-sonnet-5-5** (replacement for retired Sonnet 4.5)
+2. claude-sonnet-5
+3. claude-sonnet-4-6
+4. claude-opus-5-5 (Active fallback when no preferred Sonnet is available)
 
 ## When Anthropic Updates
 
@@ -45,13 +42,11 @@ When a user completes the assessment:
 Example:
 ```typescript
 const MODEL_PREFERENCE = [
-  // Add new model here
-  'claude-sonnet-5-20260101',  // ← NEW
-  
-  // Existing models...
-  'claude-sonnet-4-5-20250929',
-  'claude-sonnet-4-5-20250514',
-  // ...
+  // Add a new Active model here
+  'claude-sonnet-5-5',
+  'claude-sonnet-5',
+  'claude-sonnet-4-6',
+  'claude-opus-5-5',
 ];
 ```
 
@@ -64,7 +59,7 @@ curl https://freedomaudit.com/api/admin/model-info
 Response:
 ```json
 {
-  "current_model": "claude-sonnet-4-5-20250929",
+  "current_model": "claude-sonnet-5-5",
   "timestamp": "2026-08-29T21:00:00.000Z",
   "cache_info": "Model cache is valid for 1 hour"
 }
@@ -85,18 +80,15 @@ This is useful if:
 
 The selector has multiple fallback layers:
 
-1. **First choice**: Best available model from preference list
-2. **Second choice**: Any available model
-3. **Last resort**: Newest known model (even if validation fails)
+1. **First choice**: `claude-sonnet-5-5` when the Models API reports it Active and a validation call succeeds
+2. **Fallbacks**: `claude-sonnet-5`, then `claude-sonnet-4-6`, then `claude-opus-5-5`, only when those are Active and validated
+3. **Failure**: generation returns an error instead of calling a model that was not confirmed Active
 
 If a model fails during actual report generation, the API will return a 500 error with the specific message. The user sees "Generation failed" but we get logs showing the exact issue.
 
 ## Future Enhancements
 
-When Anthropic adds a `/v1/models` endpoint:
-- Update `fetchAvailableModels()` to query it
-- This will make the selector truly dynamic
-- Until then, we manage the preference list manually
+`fetchAvailableModels()` already queries `GET /v1/models` and keeps models whose `lifecycle` is `active`. The preference list is only the order among those Active models.
 
 ## Files
 
@@ -123,6 +115,6 @@ curl http://localhost:3000/api/admin/model-info
 
 The selector will log to console:
 ```
-[Model Selector] Selected: claude-sonnet-4-5-20250929
-[Generate API] Using model: claude-sonnet-4-5-20250929
+[Model Selector] Validated and selected: claude-sonnet-5-5
+[Generate API] Using model: claude-sonnet-5-5
 ```

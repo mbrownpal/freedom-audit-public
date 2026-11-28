@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import Anthropic from '@anthropic-ai/sdk';
-import { selectBestModel } from '@/app/lib/model-selector';
+import { selectAndValidateModel } from '@/app/lib/model-selector';
 
 // Increase function timeout for long-running LLM calls
 // Generation typically takes 60-90s, but we set 180s for safety margin
@@ -79,8 +79,8 @@ export async function POST(req: NextRequest) {
       apiKey: process.env.ANTHROPIC_API_KEY,
     });
 
-    // Automatically select the best available model
-    const model = await selectBestModel(process.env.ANTHROPIC_API_KEY);
+    // Live-check Active models, then confirm the Messages API accepts the choice.
+    const model = await selectAndValidateModel(process.env.ANTHROPIC_API_KEY);
     console.log(`[Generate API] Using model: ${model}`);
 
     const message = await anthropic.messages.create({
