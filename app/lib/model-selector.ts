@@ -1,160 +1,236 @@
 import Anthropic from '@anthropic-ai/sdk';
 
 /**
- * Smart model selector that automatically picks the best available Anthropic model.
- * Future-proof against model updates and deprecations.
+ * Smart model selector for Freedom Audit report generation.
+ *
+ * Preference order is the Active Claude API models we are willing to call.
+ * claude-sonnet-5-5 is Anthropic's recommended replacement for the Sonnet 4.5
+ * IDs that retire on November 30, 2026 (claude-sonnet-4-5-20250929 and
+ * claude-sonnet-4-5). Retired and deprecated IDs are not candidates.
  */
 
-// Ordered preference list (best to fallback)
-const MODEL_PREFERENCE = [
-  // Sonnet 4.5 variants (newest first)
-  'claude-sonnet-4-5-20250929',
-  'claude-sonnet-4-5-20250514',
-  'claude-sonnet-4-5',
-  
-  // Sonnet 4 variants
-  'claude-sonnet-4-20250514',
-  'claude-sonnet-4',
-  
-  // Sonnet 3.7 variants (proven reliable)
-  'claude-3-7-sonnet-20250219',
-  'claude-3-5-sonnet-20241022',
-  'claude-3-5-sonnet-20240620',
-  
-  // Opus fallback (most capable if Sonnet unavailable)
-  'claude-opus-4-20250514',
-  'claude-3-opus-20240229',
+export const MODEL_PREFERENCE: readonly string[] = [
+  'claude-sonnet-5-5',
+  'claude-sonnet-5',
+  'claude-sonnet-4-6',
+  'claude-opus-5-5',
 ];
 
-// Cache available models (expires after 1 hour)
+const MODELS_API_VERSION = '2026-10-21';
+
 let cachedModels: string[] | null = null;
+let cachedSelection: string | null = null;
 let cacheTimestamp = 0;
-const CACHE_TTL = 60 * 60 * 1000; // 1 hour
+const CACHE_TTL = 60 * 60 * 1000;
+
+export interface ListedModel {
+  id: string;
+  lifecycle?: string | null;
+}
 
 /**
- * Fetch available models from Anthropic API
+ * Preferred models the catalog currently reports as Active, in preference order.
+ * Deprecated, retired, and missing lifecycle values are not treated as available.
  */
-async function fetchAvailableModels(apiKey: string): Promise<string[]> {
+export function selectPreferredActiveModels(listed: readonly ListedModel[]): string[] {
+  const activeIds = new Set(
+    listed
+      .filter((model) => model.lifecycle === 'active' && model.id.length > 0)
+      .map((model) => model.id),
+  );
+  return MODEL_PREFERENCE.filter((id) => activeIds.has(id));
+}
+
+/**
+ * First candidate that actually passed validation.
+ * Returns null when nothing was validated, including when the candidate list is non-empty.
+ */
+export function firstValidatedModel(
+  candidates: readonly string[],
+  validated: ReadonlySet<string>,
+): string | null {
+  for (const model of candidates) {
+    if (validated.has(model)) return model;
+  }
+  return null;
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function isNotFound(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) return false;
+  if ('status' in error && error.status === 404) return true;
+  if ('error' in error && typeof error.error === 'object' && error.error !== null && 'type' in error.error) {
+    return error.error.type === 'not_found_error';
+  }
+  return false;
+}
+
+function catalogHasLifecycle(listed: readonly ListedModel[]): boolean {
+  return listed.some((model) => typeof model.lifecycle === 'string' && model.lifecycle.length > 0);
+}
+
+async function fetchModelPages(apiKey: string, activeOnly: boolean): Promise<ListedModel[]> {
+  const anthropic = new Anthropic({ apiKey });
+  const query: { limit: number; lifecycle?: string } = { limit: 100 };
+  if (activeOnly) query.lifecycle = 'active';
+
+  const listed: ListedModel[] = [];
+  for await (const model of anthropic.models.list(query as Anthropic.ModelListParams, {
+    headers: { 'anthropic-version': MODELS_API_VERSION },
+  })) {
+    const record = model as Anthropic.ModelInfo & { lifecycle?: string | null };
+    listed.push({ id: record.id, lifecycle: record.lifecycle ?? null });
+  }
+  return listed;
+}
+
+async function listCatalog(apiKey: string): Promise<ListedModel[]> {
+  try {
+    return await fetchModelPages(apiKey, true);
+  } catch (error) {
+    console.warn(
+      `[Model Selector] Active filter on the Models API failed (${errorMessage(error)}). Retrying without the filter.`,
+    );
+    return await fetchModelPages(apiKey, false);
+  }
+}
+
+async function callModel(apiKey: string, model: string): Promise<'ok' | 'missing' | 'error'> {
   try {
     const anthropic = new Anthropic({ apiKey });
-    
-    // Try to list models - Anthropic doesn't have a dedicated endpoint for this yet,
-    // so we'll use a lightweight validation approach
-    // For now, we'll use our preference list and validate each one
-    
-    // In the future, when Anthropic adds a models endpoint:
-    // const response = await anthropic.models.list();
-    // return response.data.map(m => m.id);
-    
-    return MODEL_PREFERENCE;
-  } catch (error) {
-    console.error('[Model Selector] Error fetching models:', error);
-    return MODEL_PREFERENCE;
-  }
-}
-
-/**
- * Get cached or fresh list of available models
- */
-async function getAvailableModels(apiKey: string): Promise<string[]> {
-  const now = Date.now();
-  
-  // Return cached if still valid
-  if (cachedModels && (now - cacheTimestamp) < CACHE_TTL) {
-    return cachedModels;
-  }
-  
-  // Fetch fresh list
-  const models = await fetchAvailableModels(apiKey);
-  cachedModels = models;
-  cacheTimestamp = now;
-  
-  return models;
-}
-
-/**
- * Select the best available model based on preference order
- */
-export async function selectBestModel(apiKey: string): Promise<string> {
-  try {
-    const availableModels = await getAvailableModels(apiKey);
-    
-    // Find first model in preference list that's available
-    for (const preferred of MODEL_PREFERENCE) {
-      if (availableModels.includes(preferred)) {
-        console.log(`[Model Selector] Selected: ${preferred}`);
-        return preferred;
-      }
-    }
-    
-    // Fallback to first available model
-    if (availableModels.length > 0) {
-      const fallback = availableModels[0];
-      console.warn(`[Model Selector] Using fallback: ${fallback}`);
-      return fallback;
-    }
-    
-    // Last resort: use the newest known model
-    const lastResort = MODEL_PREFERENCE[0];
-    console.warn(`[Model Selector] Last resort: ${lastResort}`);
-    return lastResort;
-    
-  } catch (error) {
-    console.error('[Model Selector] Error selecting model:', error);
-    // Emergency fallback
-    return MODEL_PREFERENCE[0];
-  }
-}
-
-/**
- * Validate a model works by making a minimal test call
- * Returns true if model is available, false otherwise
- */
-export async function validateModel(apiKey: string, model: string): Promise<boolean> {
-  try {
-    const anthropic = new Anthropic({ apiKey });
-    
     await anthropic.messages.create({
       model,
       max_tokens: 10,
       messages: [{ role: 'user', content: 'Hi' }],
     });
-    
-    return true;
-  } catch (error: any) {
-    // Check if it's a model not found error
-    if (error?.status === 404 || error?.error?.type === 'not_found_error') {
+    return 'ok';
+  } catch (error) {
+    if (isNotFound(error)) {
       console.warn(`[Model Selector] Model not found: ${model}`);
-      return false;
+      return 'missing';
     }
-    
-    // Other errors might be API keys, rate limits, etc - assume model exists
-    console.warn(`[Model Selector] Validation error for ${model}:`, error?.message);
-    return true;
+    console.warn(`[Model Selector] Validation error for ${model}: ${errorMessage(error)}`);
+    return 'error';
   }
 }
 
 /**
- * Get the best model with validation fallback
- * If the selected model fails, try the next one in the list
+ * A model is accepted only when a minimal Messages call succeeds.
+ * Used when the Models API cannot prove lifecycle, so a non-404 error is not treated as availability.
  */
-export async function selectAndValidateModel(apiKey: string): Promise<string> {
-  const availableModels = await getAvailableModels(apiKey);
-  
-  for (const model of MODEL_PREFERENCE) {
-    if (availableModels.includes(model)) {
-      const isValid = await validateModel(apiKey, model);
-      if (isValid) {
-        console.log(`[Model Selector] Validated and selected: ${model}`);
-        return model;
+async function probeModel(apiKey: string, model: string): Promise<boolean> {
+  return (await callModel(apiKey, model)) === 'ok';
+}
+
+/**
+ * Validate a model the catalog already reported as Active.
+ * A not-found response rejects it. Other errors (auth, rate limits) keep it,
+ * because those failures are not evidence that a different model should be used.
+ */
+export async function validateModel(apiKey: string, model: string): Promise<boolean> {
+  const result = await callModel(apiKey, model);
+  return result !== 'missing';
+}
+
+type AvailableModels = {
+  models: string[];
+  /** True when this result should be cached, including a confirmed empty active set. */
+  definitive: boolean;
+};
+
+/**
+ * Models from the preference list that are Active for this API key.
+ * Does not return the preference list itself when the live check fails.
+ */
+async function fetchAvailableModels(apiKey: string): Promise<AvailableModels> {
+  try {
+    const listed = await listCatalog(apiKey);
+    if (!catalogHasLifecycle(listed)) {
+      throw new Error('Models API response did not include lifecycle status');
+    }
+    const models = selectPreferredActiveModels(listed);
+    console.log(`[Model Selector] Active preferred models: ${models.join(', ') || '(none)'}`);
+    return { models, definitive: true };
+  } catch (error) {
+    console.error(
+      `[Model Selector] Could not list active models (${errorMessage(error)}). Probing preferred models.`,
+    );
+    for (const model of MODEL_PREFERENCE) {
+      if (await probeModel(apiKey, model)) {
+        console.log(`[Model Selector] Probe accepted: ${model}`);
+        return { models: [model], definitive: true };
       }
     }
+    return { models: [], definitive: false };
   }
-  
-  // If all validations fail, use the first preference (user will see error if truly broken)
-  const fallback = MODEL_PREFERENCE[0];
-  console.warn(`[Model Selector] All validations failed, using: ${fallback}`);
-  return fallback;
+}
+
+async function getAvailableModels(apiKey: string): Promise<string[]> {
+  const now = Date.now();
+  if (cachedModels && now - cacheTimestamp < CACHE_TTL) {
+    return cachedModels;
+  }
+
+  const result = await fetchAvailableModels(apiKey);
+  if (result.definitive) {
+    cachedModels = result.models;
+    cacheTimestamp = now;
+    if (!result.models.includes(cachedSelection ?? '')) {
+      cachedSelection = null;
+    }
+  }
+  return result.models;
+}
+
+/**
+ * Select the first preferred model the live catalog reports as Active.
+ * Throws when none are Active rather than assuming the preference list can be called.
+ */
+export async function selectBestModel(apiKey: string): Promise<string> {
+  const availableModels = await getAvailableModels(apiKey);
+  const selected = availableModels.find((model) => MODEL_PREFERENCE.includes(model));
+  if (!selected) {
+    throw new Error('No active Claude model is available for report generation.');
+  }
+  console.log(`[Model Selector] Selected: ${selected}`);
+  return selected;
+}
+
+/**
+ * Select the best Active model, then confirm the Messages API accepts it.
+ * A preference-list entry that was not listed as Active and did not pass a live probe is never returned.
+ */
+export async function selectAndValidateModel(apiKey: string): Promise<string> {
+  const now = Date.now();
+  if (cachedSelection && now - cacheTimestamp < CACHE_TTL) {
+    console.log(`[Model Selector] Validated and selected: ${cachedSelection}`);
+    return cachedSelection;
+  }
+
+  const availableModels = await getAvailableModels(apiKey);
+  const validated = new Set<string>();
+  for (const model of availableModels) {
+    if (await validateModel(apiKey, model)) {
+      validated.add(model);
+      break;
+    }
+  }
+
+  const selected = firstValidatedModel(availableModels, validated);
+  if (!selected) {
+    throw new Error('No active Claude model could be validated for report generation.');
+  }
+
+  cachedSelection = selected;
+  if (!cachedModels) {
+    cachedModels = [selected];
+    cacheTimestamp = Date.now();
+  }
+  console.log(`[Model Selector] Validated and selected: ${selected}`);
+  return selected;
 }
 
 /**
@@ -162,5 +238,6 @@ export async function selectAndValidateModel(apiKey: string): Promise<string> {
  */
 export function clearModelCache(): void {
   cachedModels = null;
+  cachedSelection = null;
   cacheTimestamp = 0;
 }

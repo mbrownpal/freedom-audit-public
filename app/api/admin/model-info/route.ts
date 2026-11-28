@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { selectBestModel, clearModelCache } from '@/app/lib/model-selector';
+import { selectAndValidateModel, clearModelCache } from '@/app/lib/model-selector';
 
 /**
  * Admin endpoint to check current model selection and manage cache
@@ -16,7 +16,7 @@ export async function GET(req: NextRequest) {
       );
     }
 
-    const model = await selectBestModel(process.env.ANTHROPIC_API_KEY);
+    const model = await selectAndValidateModel(process.env.ANTHROPIC_API_KEY);
 
     return NextResponse.json({
       current_model: model,
@@ -41,7 +41,7 @@ export async function POST(req: NextRequest) {
       clearModelCache();
       
       // Get fresh model after clearing cache
-      const model = await selectBestModel(process.env.ANTHROPIC_API_KEY!);
+      const model = await selectAndValidateModel(process.env.ANTHROPIC_API_KEY!);
 
       return NextResponse.json({
         message: 'Model cache cleared',
