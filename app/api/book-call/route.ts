@@ -1,13 +1,20 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { createClient } from '@supabase/supabase-js';
+import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { Resend } from 'resend';
 
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.SUPABASE_SERVICE_ROLE_KEY!
-);
-
 const resend = new Resend(process.env.RESEND_API_KEY);
+
+/**
+ * Supabase env from the integration is production-only. Creating the client at
+ * import time makes `next build` throw on preview, where those variables are unset.
+ * Persistence is skipped for that request when they are absent.
+ */
+function getBookingSupabase(): SupabaseClient | null {
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  if (!url || !serviceKey) return null;
+  return createClient(url, serviceKey);
+}
 
 interface Report {
   metatype_name: string;
@@ -110,19 +117,24 @@ export async function POST(req: NextRequest) {
     }
 
     // 1. Update Supabase: clicked_booking = true
-    try {
-      const { error: dbError } = await supabase
-        .from('assessments')
-        .update({ clicked_booking: true })
-        .eq('email', email)
-        .order('created_at', { ascending: false })
-        .limit(1);
+    const supabase = getBookingSupabase();
+    if (!supabase) {
+      console.warn('[book-call] Supabase is not configured; skipping assessment update');
+    } else {
+      try {
+        const { error: dbError } = await supabase
+          .from('assessments')
+          .update({ clicked_booking: true })
+          .eq('email', email)
+          .order('created_at', { ascending: false })
+          .limit(1);
 
-      if (dbError) {
-        console.error('[book-call] Supabase update error:', dbError);
+        if (dbError) {
+          console.error('[book-call] Supabase update error:', dbError);
+        }
+      } catch (dbError) {
+        console.error('[book-call] Supabase error:', dbError);
       }
-    } catch (dbError) {
-      console.error('[book-call] Supabase error:', dbError);
     }
 
     // 2. Tag in Kit as "clicked-booking"

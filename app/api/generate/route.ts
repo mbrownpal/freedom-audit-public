@@ -2,6 +2,13 @@ import { NextRequest, NextResponse } from 'next/server';
 import Anthropic from '@anthropic-ai/sdk';
 import { selectAndValidateModel } from '@/app/lib/model-selector';
 
+// Sonnet 5.5 thinks by default, and thinking tokens count against max_tokens.
+// 32k leaves room for that thinking plus a 2,000–2,500 word report.
+// The SDK requires streaming once max_tokens implies a request longer than 10 minutes
+// (about 21,333 tokens at the 128k output ceiling).
+const REPORT_MAX_TOKENS = 32000;
+const SDK_NONSTREAMING_TOKEN_LIMIT = 21333;
+
 // Increase function timeout for long-running LLM calls
 // Generation typically takes 60-90s, but we set 180s for safety margin
 export const maxDuration = 180; // seconds (Pro plan supports up to 300)
@@ -64,6 +71,31 @@ CRITICAL INSTRUCTIONS:
 - Total word count between 2000 and 2500 words.
 - Return ONLY the JSON object.`;
 
+async function createReportMessage(
+  anthropic: Anthropic,
+  model: string,
+  userContent: string,
+): Promise<Anthropic.Message> {
+  const params = {
+    model,
+    max_tokens: REPORT_MAX_TOKENS,
+    system: SYSTEM_PROMPT,
+    messages: [
+      {
+        role: 'user' as const,
+        content: userContent,
+      },
+    ],
+  };
+
+  if (REPORT_MAX_TOKENS > SDK_NONSTREAMING_TOKEN_LIMIT) {
+    const stream = anthropic.messages.stream(params);
+    return stream.finalMessage();
+  }
+
+  return anthropic.messages.create(params);
+}
+
 export async function POST(req: NextRequest) {
   try {
     const { clientName, answers } = await req.json();
@@ -83,27 +115,35 @@ export async function POST(req: NextRequest) {
     const model = await selectAndValidateModel(process.env.ANTHROPIC_API_KEY);
     console.log(`[Generate API] Using model: ${model}`);
 
-    const message = await anthropic.messages.create({
+    const reportStarted = Date.now();
+    const message = await createReportMessage(
+      anthropic,
       model,
-      max_tokens: 8000,
-      system: SYSTEM_PROMPT,
-      messages: [
-        {
-          role: 'user',
-          content: `Here are the assessment answers. Generate the Freedom Audit report.\n\n${JSON.stringify({ clientName, answers })}`,
-        },
-      ],
-    });
+      `Here are the assessment answers. Generate the Freedom Audit report.\n\n${JSON.stringify({ clientName, answers })}`,
+    );
+    const reportDurationMs = Date.now() - reportStarted;
 
-    const textBlock = message.content.find((block) => block.type === 'text');
-    if (!textBlock || textBlock.type !== 'text') {
-      throw new Error('No text response from API');
+    console.log(
+      `[Generate API] completed model=${message.model} selected=${model} stop_reason=${message.stop_reason} duration_ms=${reportDurationMs} max_tokens=${REPORT_MAX_TOKENS} usage=${JSON.stringify(message.usage)}`,
+    );
+
+    if (message.stop_reason === 'max_tokens') {
+      throw new Error(
+        `Report truncated at max_tokens ${REPORT_MAX_TOKENS} after ${reportDurationMs}ms`,
+      );
     }
 
-    const reportText = textBlock.text
+    const reportText = message.content
+      .filter((block) => block.type === 'text')
+      .map((block) => block.text)
+      .join('')
       .replace(/```json\n?/g, '')
       .replace(/```\n?/g, '')
       .trim();
+
+    if (!reportText) {
+      throw new Error('No text response from API');
+    }
 
     const report = JSON.parse(reportText);
 
