@@ -1,20 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { Resend } from 'resend';
+import { getServiceSupabase } from '@/app/lib/supabase-admin';
 
 const resend = new Resend(process.env.RESEND_API_KEY);
-
-/**
- * Supabase env from the integration is production-only. Creating the client at
- * import time makes `next build` throw on preview, where those variables are unset.
- * Persistence is skipped for that request when they are absent.
- */
-function getBookingSupabase(): SupabaseClient | null {
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  if (!url || !serviceKey) return null;
-  return createClient(url, serviceKey);
-}
 
 interface Report {
   metatype_name: string;
@@ -110,27 +98,36 @@ function generateEmailHTML(clientName: string, report: Report): string {
 
 export async function POST(req: NextRequest) {
   try {
-    const { email, name, report, answers } = await req.json();
+    const { email, name, report, answers, assessmentId, accessToken } = await req.json();
 
     if (!email || !name) {
       return NextResponse.json({ error: 'Missing required fields' }, { status: 400 });
     }
 
-    // 1. Update Supabase: clicked_booking = true
-    const supabase = getBookingSupabase();
+    // 1. Update Supabase: clicked_booking = true, scoped to this assessment token
+    const supabase = getServiceSupabase();
     if (!supabase) {
       console.warn('[book-call] Supabase is not configured; skipping assessment update');
-    } else {
+    } else if (assessmentId && accessToken) {
       try {
-        const { error: dbError } = await supabase
+        const { data: row, error: lookupError } = await supabase
           .from('assessments')
-          .update({ clicked_booking: true })
-          .eq('email', email)
-          .order('created_at', { ascending: false })
-          .limit(1);
+          .select('id, access_token')
+          .eq('id', assessmentId)
+          .maybeSingle();
 
-        if (dbError) {
-          console.error('[book-call] Supabase update error:', dbError);
+        if (lookupError) {
+          console.error('[book-call] Supabase lookup error:', lookupError);
+        } else if (row && row.access_token === accessToken) {
+          const { error: dbError } = await supabase
+            .from('assessments')
+            .update({ clicked_booking: true })
+            .eq('id', row.id)
+            .eq('access_token', accessToken);
+
+          if (dbError) {
+            console.error('[book-call] Supabase update error:', dbError);
+          }
         }
       } catch (dbError) {
         console.error('[book-call] Supabase error:', dbError);

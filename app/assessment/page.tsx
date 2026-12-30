@@ -1,6 +1,11 @@
 'use client';
 
 import { useState, useReducer, useEffect, useRef, useMemo, useCallback } from 'react';
+import {
+  clearAssessmentSession,
+  readAssessmentSession,
+  writeAssessmentSession,
+} from '../lib/assessment-access';
 import './styles.css';
 
 // Questions from prototype
@@ -105,6 +110,11 @@ function reducer(state: State, action: Action): State {
 export default function FreedomAudit() {
   const [state, dispatch] = useReducer(reducer, initialState);
   const [resumePrompt, setResumePrompt] = useState<Partial<State> | null>(null);
+  const assessmentIdRef = useRef<string | null>(null);
+  const accessTokenRef = useRef<string | null>(null);
+  const saveChainRef = useRef(Promise.resolve());
+  const [assessmentId, setAssessmentId] = useState<string | null>(null);
+  const [accessToken, setAccessToken] = useState<string | null>(null);
 
   // Auto-fill from landing page sessionStorage and skip welcome
   useEffect(() => {
@@ -140,14 +150,25 @@ export default function FreedomAudit() {
     }).catch(console.error); // Silent fail - don't block assessment
   }, [state.mode, state.clientEmail, state.clientName]);
 
-  // Load saved state on mount
+  // Resume only when this browser still holds the assessment access token.
   useEffect(() => {
     if (!state.clientEmail) return;
-    
+
+    const stored = readAssessmentSession();
+    if (!stored || stored.email !== state.clientEmail) return;
+
+    assessmentIdRef.current = stored.assessmentId;
+    accessTokenRef.current = stored.accessToken;
+    setAssessmentId(stored.assessmentId);
+    setAccessToken(stored.accessToken);
+
     fetch('/api/assessment/load', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: state.clientEmail }),
+      body: JSON.stringify({
+        assessmentId: stored.assessmentId,
+        accessToken: stored.accessToken,
+      }),
     })
       .then((res) => res.json())
       .then((data) => {
@@ -175,10 +196,29 @@ export default function FreedomAudit() {
 
     // Debounce: wait 1 second before saving
     const timeout = setTimeout(() => {
-      fetch('/api/assessment/save', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(saveData),
+      saveChainRef.current = saveChainRef.current.then(async () => {
+        const res = await fetch('/api/assessment/save', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            ...saveData,
+            assessmentId: assessmentIdRef.current,
+            accessToken: accessTokenRef.current,
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.assessmentId && data.accessToken) {
+          assessmentIdRef.current = data.assessmentId;
+          accessTokenRef.current = data.accessToken;
+          setAssessmentId(data.assessmentId);
+          setAccessToken(data.accessToken);
+          writeAssessmentSession({
+            assessmentId: data.assessmentId,
+            accessToken: data.accessToken,
+            email: saveData.email,
+            clientName: saveData.clientName,
+          });
+        }
       }).catch(console.error);
     }, 1000);
 
@@ -279,10 +319,20 @@ export default function FreedomAudit() {
   };
 
   const handleDiscard = () => {
+    assessmentIdRef.current = null;
+    accessTokenRef.current = null;
+    setAssessmentId(null);
+    setAccessToken(null);
+    clearAssessmentSession();
     setResumePrompt(null);
   };
 
   const handleRestart = () => {
+    assessmentIdRef.current = null;
+    accessTokenRef.current = null;
+    setAssessmentId(null);
+    setAccessToken(null);
+    clearAssessmentSession();
     dispatch({ type: 'RESTART' });
   };
 
@@ -324,6 +374,8 @@ export default function FreedomAudit() {
           clientEmail={state.clientEmail}
           report={state.report}
           answers={state.answers}
+          assessmentId={assessmentId}
+          accessToken={accessToken}
           onRestart={handleRestart}
         />
       )}
@@ -661,7 +713,7 @@ function TabPanel({ id, report }: any) {
   }
 }
 
-function Report({ clientName, clientEmail, report, answers, onRestart }: any) {
+function Report({ clientName, clientEmail, report, answers, assessmentId, accessToken, onRestart }: any) {
   const [active, setActive] = useState('metatype');
   const [emailStatus, setEmailStatus] = useState<'sending' | 'sent' | 'error' | null>(null);
   const [bookingInProgress, setBookingInProgress] = useState(false);
@@ -679,6 +731,8 @@ function Report({ clientName, clientEmail, report, answers, onRestart }: any) {
           name: clientName,
           report,
           answers,
+          assessmentId,
+          accessToken,
         }),
       });
     } catch (error) {

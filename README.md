@@ -15,6 +15,7 @@ ANTHROPIC_API_KEY=your_key_here
 # Supabase
 NEXT_PUBLIC_SUPABASE_URL=https://your-project.supabase.co
 NEXT_PUBLIC_SUPABASE_ANON_KEY=your_anon_key_here
+SUPABASE_SERVICE_ROLE_KEY=your_service_role_key_here
 
 # Resend (Email)
 RESEND_API_KEY=re_your_key_here
@@ -27,7 +28,7 @@ ADMIN_EMAIL=mike@mbrown.co
 
 1. Go to your Supabase project
 2. Run the SQL in `supabase-schema.sql` in the SQL Editor
-3. This creates the `assessments` table with RLS policies
+3. This creates the `assessments` table. Anonymous clients have no table access; the server uses `SUPABASE_SERVICE_ROLE_KEY`.
 
 ### 3. Email Setup (Resend)
 
