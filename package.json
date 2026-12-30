@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test": "node --experimental-strip-types --test app/lib/model-selector.test.ts"
+    "test": "node --experimental-strip-types --test app/lib/model-selector.test.ts app/lib/supabase-admin.test.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.90.0",

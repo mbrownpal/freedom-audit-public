@@ -16,8 +16,9 @@ You need 4 API keys. Get them from:
 
 **Supabase** (database)
 - https://supabase.com → New Project
-- Get URL and anon key from Project Settings → API
-- Add as `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_ANON_KEY`
+- Get URL, anon key, and service role key from Project Settings → API
+- Add as `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, and `SUPABASE_SERVICE_ROLE_KEY`
+- Keep the service role key server-side only
 
 **Resend** (email delivery)
 - https://resend.com/api-keys

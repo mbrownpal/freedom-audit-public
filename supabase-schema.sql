@@ -11,7 +11,8 @@ CREATE TABLE IF NOT EXISTS assessments (
   status TEXT DEFAULT 'in_progress', -- 'in_progress', 'complete', 'error'
   created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
   updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
-  completed_at TIMESTAMP WITH TIME ZONE
+  completed_at TIMESTAMP WITH TIME ZONE,
+  access_token TEXT
 );
 
 -- Index for fast email lookups
@@ -34,19 +35,17 @@ CREATE TRIGGER update_assessments_updated_at
   FOR EACH ROW
   EXECUTE FUNCTION update_updated_at_column();
 
--- Enable Row Level Security (RLS)
+-- Enable Row Level Security (RLS). Browser roles have no policies.
+-- The Next.js server uses the service role key for assessment reads and writes.
 ALTER TABLE assessments ENABLE ROW LEVEL SECURITY;
+ALTER TABLE assessments FORCE ROW LEVEL SECURITY;
 
--- Policy: Anyone can insert (start assessment)
-CREATE POLICY "Anyone can create assessments"
-  ON assessments FOR INSERT
+CREATE POLICY "Service role full access"
+  ON assessments
+  FOR ALL
+  TO service_role
+  USING (true)
   WITH CHECK (true);
 
--- Policy: Users can read/update their own assessments by email
-CREATE POLICY "Users can read their own assessments"
-  ON assessments FOR SELECT
-  USING (true); -- Allow reading for now, you can restrict by auth later
-
-CREATE POLICY "Users can update their own assessments"
-  ON assessments FOR UPDATE
-  USING (true); -- Allow updating for now
+REVOKE ALL ON TABLE assessments FROM anon, authenticated, PUBLIC;
+GRANT ALL ON TABLE assessments TO service_role;

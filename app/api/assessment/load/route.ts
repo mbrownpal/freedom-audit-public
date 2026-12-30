@@ -1,40 +1,37 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { createClient } from '@supabase/supabase-js';
+import { getServiceSupabase, tokensMatch } from '@/app/lib/supabase-admin';
 
 export async function POST(req: NextRequest) {
   try {
-    const { email } = await req.json();
+    const { assessmentId, accessToken } = await req.json();
 
-    if (!process.env.NEXT_PUBLIC_SUPABASE_URL || !process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY) {
+    if (!assessmentId || !accessToken) {
+      return NextResponse.json({ data: null });
+    }
+
+    const supabase = getServiceSupabase();
+    if (!supabase) {
       return NextResponse.json(
         { error: 'Supabase not configured' },
         { status: 500 }
       );
     }
 
-    const supabase = createClient(
-      process.env.NEXT_PUBLIC_SUPABASE_URL,
-      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
-    );
-
     const { data, error } = await supabase
       .from('assessments')
-      .select('*')
-      .eq('email', email)
-      .order('created_at', { ascending: false })
-      .limit(1)
-      .single();
+      .select('id, access_token, email, client_name, current_question, answers, report, status')
+      .eq('id', assessmentId)
+      .maybeSingle();
 
-    if (error) {
-      if (error.code === 'PGRST116') {
-        // No rows found
-        return NextResponse.json({ data: null });
-      }
-      throw error;
+    if (error) throw error;
+
+    if (!data || !tokensMatch(data.access_token, accessToken)) {
+      return NextResponse.json({ data: null });
     }
 
     return NextResponse.json({
       data: {
+        assessmentId: data.id,
         email: data.email,
         clientName: data.client_name,
         currentQuestion: data.current_question,
